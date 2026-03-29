@@ -6,7 +6,6 @@ import { Badge } from '@/components/ui/badge';
 import {
   Plus,
   Search,
-  Filter,
   FileText,
   Calendar,
   User,
@@ -16,7 +15,7 @@ import {
   Clock,
   XCircle
 } from 'lucide-react';
-import { useLegalData, Case } from '@/contexts/LegalDataContext';
+import { useLegalData, type Case } from '@/contexts/LegalDataContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
@@ -24,6 +23,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { CaseConflictChecker } from '@/components/CaseConflictChecker';
 import { CaseSummaryGenerator } from '@/components/CaseSummaryGenerator';
 import { CaseDetailsPopup } from '@/components/CaseDetailsPopup';
+import { CaseNotesPanel } from '@/components/CaseNotesPanel';
 import { useToast } from '@/hooks/use-toast';
 import { useFormAutoSave } from '@/hooks/useFormAutoSave';
 import { useFormatting } from '@/contexts/FormattingContext';
@@ -43,7 +43,7 @@ const COURT_OPTIONS = [
 ];
 
 const Cases = () => {
-  const { cases, clients, addCase, updateCase, deleteCase, addClient } = useLegalData();
+  const { cases, clients, addCase, updateCase, deleteCase, addClient, getHearingsByCaseId } = useLegalData();
   const { formatDateShort } = useFormatting();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -52,6 +52,8 @@ const Cases = () => {
   const [selectedCase, setSelectedCase] = useState<Case | null>(null);
   const [showCaseDetails, setShowCaseDetails] = useState(false);
   const [caseForDetails, setCaseForDetails] = useState<Case | null>(null);
+  const [showNotesPanel, setShowNotesPanel] = useState(false);
+  const [caseForNotes, setCaseForNotes] = useState<Case | null>(null);
   const { toast } = useToast();
   const [clientSelection, setClientSelection] = useState<{ mode: 'existing' | 'custom'; clientId?: string }>({ mode: 'custom' });
   const [courtSelectValue, setCourtSelectValue] = useState('');
@@ -264,7 +266,7 @@ const Cases = () => {
             cases: [],
             documents: [],
             notes: `Auto-created when adding case: ${trimmedCaseNumber}. Please update email and phone details.`
-          }) as any; // Type assertion since addClient returns the client but type says void
+          }) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
           if (newClient && newClient.id) {
             clientCreated = true;
             createdClientId = newClient.id;
@@ -494,7 +496,7 @@ const Cases = () => {
                 <div>
                   <Label htmlFor="courtName">Court Name*</Label>
                   <Select
-                    value={courtSelectValue || undefined}
+                    value={courtSelectValue || ''}
                     onValueChange={handleCourtSelect}
                   >
                     <SelectTrigger>
@@ -735,6 +737,18 @@ const Cases = () => {
                   className="h-6 text-[10px] px-2 border-transparent hover:border-accent hover:border-2 hover:bg-transparent hover:text-foreground transition-all"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setCaseForNotes(case_);
+                    setShowNotesPanel(true);
+                  }}
+                >
+                  Notes
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 text-[10px] px-2 border-transparent hover:border-accent hover:border-2 hover:bg-transparent hover:text-foreground transition-all"
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setSelectedCase(case_);
                     setFormData({
                       caseNumber: case_.caseNumber,
@@ -838,6 +852,19 @@ const Cases = () => {
           setCaseForDetails(null);
         }}
       />
+
+      {/* Case Notes Panel */}
+      {caseForNotes && (
+        <CaseNotesPanel
+          isOpen={showNotesPanel}
+          onClose={() => {
+            setShowNotesPanel(false);
+            setCaseForNotes(null);
+          }}
+          caseId={caseForNotes.id}
+          hearings={getHearingsByCaseId(caseForNotes.id)}
+        />
+      )}
     </div>
   );
 };

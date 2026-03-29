@@ -26,6 +26,15 @@ export function getApiUrl(path: string): string {
   return baseUrl ? `${baseUrl}${cleanPath}` : cleanPath;
 }
 
+export const fetchWithTimeout = (url: string | URL, options = {}, timeout = 8000) => {
+  return Promise.race([
+    fetch(url, options as RequestInit),
+    new Promise<Response>((_, reject) =>
+      setTimeout(() => reject(new Error("timeout")), timeout)
+    )
+  ]);
+};
+
 /**
  * Helper to get the CSRF token from cookies
  */
@@ -51,6 +60,16 @@ export async function apiFetch(pathOrUrl: string, options: RequestInit = {}): Pr
   const method = (options.method || 'GET').toUpperCase();
   const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
 
+  // Attach Request Tracing UUID consistently per session
+  let requestId = sessionStorage.getItem('requestId');
+  if (!requestId) {
+    requestId = crypto.randomUUID();
+    sessionStorage.setItem('requestId', requestId);
+  }
+  if (!headers.has('x-request-id')) {
+    headers.set('x-request-id', requestId);
+  }
+
   // Ensure we send JSON by default if body is present (unless it's FormData)
   if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -67,11 +86,11 @@ export async function apiFetch(pathOrUrl: string, options: RequestInit = {}): Pr
 
       let apiOrigin = '';
       if (apiUrl) {
-        try { apiOrigin = new URL(apiUrl, currentOrigin).origin; } catch (e) { }
+        try { apiOrigin = new URL(apiUrl, currentOrigin).origin; } catch { /* invalid VITE_API_URL — ignore */ }
       }
 
       isSameOrigin = requestOrigin === currentOrigin || (apiOrigin !== '' && requestOrigin === apiOrigin);
-    } catch (e) {
+    } catch (_e) { // eslint-disable-line @typescript-eslint/no-unused-vars
       isSameOrigin = false;
     }
   }
@@ -91,7 +110,7 @@ export async function apiFetch(pathOrUrl: string, options: RequestInit = {}): Pr
             document.cookie = `csrf-token=${encodeURIComponent(token)}; path=/; max-age=86400; samesite=strict`;
           }
         }
-      } catch (e) {
+      } catch (_e) { // eslint-disable-line @typescript-eslint/no-unused-vars
         // Silently continue; if token generation failed, backend will naturally reject the request
       }
     }
@@ -101,27 +120,64 @@ export async function apiFetch(pathOrUrl: string, options: RequestInit = {}): Pr
     }
   }
 
-  const response = await fetch(url, {
+  const response = await fetchWithTimeout(url, {
     ...options,
     headers,
     credentials: 'include', // ALWAYS set
-  });
+  }, 8000);
 
-  // 401 Handling: Trigger centralized auth reset, clear tokens/state, do not reload.
-  // We skip intercepting 401s on the explicitly auth endpoints so refresh logic can handle it gracefully.
+  const resRequestId = response.headers.get("x-request-id");
+  // Only log request IDs in dev, and skip noisy auth-check endpoints (401s there are expected)
+  const isAuthCheckEndpoint = url.includes('/auth/me') || url.includes('/auth/refresh') || url.includes('/auth/validate');
+  if ((import.meta.env.DEV || process.env.NODE_ENV === "development") && !isAuthCheckEndpoint) {
+    console.warn("Request ID:", resRequestId);
+  }
+
+  // 401 Handling: Automatically attempt token refresh on 401 from non-auth endpoints
   const isAuthEndpoint = url.includes('/api/v1/auth/') || url.includes('/api/auth/');
+
   if (response.status === 401 && !isAuthEndpoint) {
-    // Dispatch centralized auth event for any listeners
-    window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+    console.warn('API 401 Unauthorized encountered. Attempting token refresh...', { url, method });
+
+    try {
+      // 1. Attempt to refresh the token using the refresh token cookie
+      const refreshRes = await fetch(getApiUrl('/api/v1/auth/refresh'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'x-request-id': requestId as string // Reuse same request ID for tracing
+        }
+      });
+
+      if (refreshRes.ok) {
+        console.info('Token refreshed successfully. Retrying original request.');
+        // 2. Retry the original request with the same parameters
+        const retryResponse = await fetchWithTimeout(url, {
+          ...options,
+          headers,
+          credentials: 'include',
+        }, 8000);
+
+        return retryResponse;
+      } else {
+        console.error('Token refresh failed. Dispatching auth:unauthorized.');
+        // If refresh fails, original 401 should trigger global unauthorized event
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+      }
+    } catch (refreshError) {
+      console.error('Error during token refresh:', refreshError);
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+    }
   }
 
   return response;
+
 }
 
 /**
  * Make an API request with proper error handling and automatic JSON parsing.
  */
-export async function apiRequest<T = any>(
+export async function apiRequest<T = any>( // eslint-disable-line @typescript-eslint/no-explicit-any
   path: string,
   options: RequestInit = {}
 ): Promise<T> {

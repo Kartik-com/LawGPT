@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef } from 'react';
+import { useMemo, useState, useCallback } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -14,18 +14,24 @@ import {
   FileText,
   ChevronLeft,
   ChevronRight,
-  Plus,
-  AlertTriangle
+  Plus
 } from 'lucide-react';
-import { useLegalData, Case } from '@/contexts/LegalDataContext';
+import { useLegalData, type Case } from '@/contexts/LegalDataContext';
+
 import { CaseDetailsPopup } from '@/components/CaseDetailsPopup';
 import { CaseConflictChecker } from '@/components/CaseConflictChecker';
-import { HearingTooltip } from '@/components/HearingTooltip';
 import { ConflictDialog } from '@/components/ConflictDialog';
-import { cn } from '@/lib/utils';
+import { cn, parseTimeToMinutes } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
-import { getApiUrl } from '@/lib/api';
 import { useFormatting } from '@/contexts/FormattingContext';
+
+interface Conflict {
+  hearingId: string;
+  caseNumber: string;
+  startAt: string;
+  endAt: string;
+  conflictReason: string;
+}
 
 const Calendar = () => {
   const { cases, clients, addCase, updateCase, deleteCase, addClient, hearings } = useLegalData();
@@ -50,14 +56,14 @@ const Calendar = () => {
   const [formDuration, setFormDuration] = useState(60);
 
   // Conflict handling state
-  const [conflicts, setConflicts] = useState<any[]>([]);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [showConflictDialog, setShowConflictDialog] = useState(false);
-  const [pendingHearingData, setPendingHearingData] = useState<any>(null);
+  const [pendingHearingData, setPendingHearingData] = useState<Partial<Case> | null>(null);
 
-  // Tooltip state
-  const [hoveredEvent, setHoveredEvent] = useState<any>(null);
-  const [tooltipPosition, setTooltipPosition] = useState({ x: 0, y: 0 });
-  const tooltipTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // Tooltip state (temporarily disabled)
+  // const [hoveredEvent, setHoveredEvent] = useState<any>(null);
+  // const [tooltipPosition, setTooltipPosition] = useState({ x: 0, y: 0 });
+  // const tooltipTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Get current month and year
   const currentMonth = currentDate.getMonth();
@@ -83,32 +89,25 @@ const Calendar = () => {
       days.push(day);
     }
 
-    // Debug logging
-    if (process.env.NODE_ENV === 'development') {
-      console.log(`📅 Calendar: ${currentMonth + 1}/${currentYear}`);
-      console.log(`   First day: ${firstDay.toDateString()} (weekday ${startingDayOfWeek})`);
-      console.log(`   Days in month: ${daysInMonth}`);
-      console.log(`   Grid starts with ${startingDayOfWeek} empty cells`);
-      console.log(`   First 7 cells:`, days.slice(0, 7));
-      console.log(`   Cells 7-14:`, days.slice(7, 14));
-      console.log(`   Cells 14-21:`, days.slice(14, 21));
-    }
+    // Debug logging removed for production
 
     return days;
   }, [currentYear, currentMonth]);
 
   // Get cases and hearings for a specific date
-  const getCasesForDate = (date: Date) => {
+  const getCasesForDate = useCallback((date: Date) => {
     const casesForDate = cases.filter(case_ => {
-      if (!case_.nextHearing) return false;
-      const caseDate = new Date(case_.nextHearing);
+      const eventDate = case_.nextHearing || case_.hearingDate;
+      if (!eventDate) return false;
+      const caseDate = new Date(eventDate);
       return caseDate.toDateString() === date.toDateString();
     });
 
     // Also include hearings with next hearing dates
     const hearingsForDate = hearings.filter(hearing => {
-      if (!hearing.nextHearingDate) return false;
-      const hearingDate = new Date(hearing.nextHearingDate);
+      const eventDate = hearing.nextHearingDate || hearing.hearingDate;
+      if (!eventDate) return false;
+      const hearingDate = new Date(eventDate);
       return hearingDate.toDateString() === date.toDateString();
     });
 
@@ -117,8 +116,8 @@ const Calendar = () => {
       ...casesForDate.map(case_ => ({ ...case_, isHearing: false, eventType: 'case' })),
       ...hearingsForDate.map(hearing => {
         // Use populated case data if available, otherwise fallback to finding the case
-        const caseData = (hearing as any).populatedCase ||
-          (hearing.caseId && typeof hearing.caseId === 'object' ? hearing.caseId : null);
+        const caseData = (hearing as { populatedCase?: any }).populatedCase || // eslint-disable-line @typescript-eslint/no-explicit-any
+          (hearing.caseId && typeof hearing.caseId === 'object' ? (hearing.caseId as any) : null); // eslint-disable-line @typescript-eslint/no-explicit-any
 
         return {
           ...hearing,
@@ -128,40 +127,37 @@ const Calendar = () => {
           clientName: caseData?.clientName || 'Client Name Not Found',
           courtName: hearing.courtName,
           judgeName: hearing.judgeName,
-          hearingTime: hearing.nextHearingTime,
-          hearingDate: hearing.nextHearingDate,
+          hearingTime: hearing.nextHearingTime || hearing.hearingTime,
+          hearingDate: hearing.nextHearingDate || hearing.hearingDate,
           description: hearing.purpose || hearing.courtInstructions || 'Next hearing scheduled'
         };
       })
     ];
 
     return combinedEvents;
-  };
+  }, [cases, hearings]);
 
-  // Check for conflicts (same court, overlapping times)
-  const getConflictsForDate = (date: Date) => {
+  // Check for conflicts (overlapping times within 3 hours)
+  const getConflictsForDate = useCallback((date: Date) => {
     const casesForDay = getCasesForDate(date);
     const conflicts: string[] = [];
 
-    casesForDay.forEach((case1, i) => {
-      casesForDay.slice(i + 1).forEach(case2 => {
-        if (case1.courtName === case2.courtName) {
-          const time1 = case1.hearingTime || '10:00';
-          const time2 = case2.hearingTime || '10:00';
-          const timeDiff = Math.abs(
-            new Date(`2000-01-01 ${time1}`).getTime() -
-            new Date(`2000-01-01 ${time2}`).getTime()
-          );
+    casesForDay.forEach((case1: unknown, i) => {
+      const c1 = case1 as { caseNumber: string; hearingTime: string };
+      casesForDay.slice(i + 1).forEach((case2: unknown) => {
+        const c2 = case2 as { caseNumber: string; hearingTime: string };
+        const time1 = parseTimeToMinutes(c1.hearingTime || '10:00');
+        const time2 = parseTimeToMinutes(c2.hearingTime || '10:00');
+        const timeDiff = Math.abs(time1 - time2);
 
-          if (timeDiff < 2 * 60 * 60 * 1000) { // Less than 2 hours apart
-            conflicts.push(`${case1.caseNumber} & ${case2.caseNumber}`);
-          }
+        if (timeDiff < 3 * 60) { // Less than 3 hours apart
+          conflicts.push(`${c1.caseNumber} & ${c2.caseNumber}`);
         }
       });
     });
 
     return conflicts;
-  };
+  }, [getCasesForDate]);
 
   // Navigate months
   const previousMonth = () => {
@@ -181,7 +177,7 @@ const Calendar = () => {
   };
 
   // Get selected date cases
-  const selectedDateCases = useMemo(() => (selectedDate ? getCasesForDate(selectedDate) : []), [selectedDate, cases]);
+  const selectedDateCases = useMemo(() => (selectedDate ? getCasesForDate(selectedDate) : []), [selectedDate, getCasesForDate]);
 
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -215,7 +211,10 @@ const Calendar = () => {
 
   const openEditModal = (c: Case) => {
     setEditingCase(c);
-    setSelectedDate(c.hearingDate ? new Date(c.hearingDate) : new Date());
+    // Do NOT change selectedDate here — it would jump the calendar view to the
+    // case's original hearingDate. The user is already on the date they clicked.
+    // If no date is selected yet, default to today.
+    if (!selectedDate) setSelectedDate(new Date());
     setFormCaseNumber(c.caseNumber || '');
     setFormClientName(c.clientName || '');
     setFormCourtName(c.courtName || '');
@@ -332,16 +331,15 @@ const Calendar = () => {
       }
 
       try {
-        console.log('Creating new case from calendar:', formCaseNumber.trim());
         await addCase(basePayload as Omit<Case, 'id' | 'createdAt' | 'updatedAt'>);
-        console.log('Case created successfully from calendar');
         resetModal();
         toast({
           title: 'Case created',
           description: 'Case has been scheduled.'
         });
-      } catch (error: any) {
-        console.error('Error creating case from calendar:', error);
+      } catch (_error: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
+        // Error handling logic below (status 409 etc)
+        const error = _error;
 
         // Check if it's a conflict error (409)
         if (error.status === 409 && error.conflicts) {
@@ -375,18 +373,18 @@ const Calendar = () => {
     });
   };
 
-  const handleConflictOverride = async (reason: string) => {
+  const handleConflictOverride = async (_reason: string) => {
     if (!pendingHearingData) return;
 
     try {
-      console.log('Overriding conflict with reason:', reason);
+      // Override logic below
 
       // Check if client exists
       const existingClient = clients.find(client =>
-        client.name.toLowerCase() === pendingHearingData.clientName.toLowerCase()
+        client.name.toLowerCase() === pendingHearingData?.clientName?.toLowerCase()
       );
 
-      if (!existingClient) {
+      if (!existingClient && pendingHearingData?.clientName) {
         // Generate unique placeholder values to avoid duplicate conflicts
         const timestamp = Date.now();
         const uniqueSuffix = timestamp.toString().slice(-6); // Last 6 digits of timestamp
@@ -408,7 +406,9 @@ const Calendar = () => {
       }
 
       // Create case with override - Note: This needs backend support for override
-      await addCase(pendingHearingData as Omit<Case, 'id' | 'createdAt' | 'updatedAt'>);
+      if (pendingHearingData) {
+        await addCase(pendingHearingData as Omit<Case, 'id' | 'createdAt' | 'updatedAt'>);
+      }
 
       setShowConflictDialog(false);
       setConflicts([]);
@@ -419,7 +419,7 @@ const Calendar = () => {
         title: 'Case created with override',
         description: 'Hearing scheduled despite conflicts. Override reason recorded.'
       });
-    } catch (error: any) {
+    } catch (error: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
       console.error('Error overriding conflict:', error);
       toast({
         title: 'Failed to override',
@@ -445,7 +445,7 @@ const Calendar = () => {
     }
   };
 
-  const handleViewCaseDetails = (event: any) => {
+  const handleViewCaseDetails = (event: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
     let associatedCase = null;
 
     // If this is a regular case (not a hearing event), use it directly
@@ -543,7 +543,7 @@ const Calendar = () => {
                     key={`day-${currentYear}-${currentMonth}-${day}`}
                     onClick={() => setSelectedDate(date)}
                     className={cn(
-                      "p-1.5 h-12 border rounded-lg cursor-pointer transition-colors hover:bg-muted relative",
+                      "p-1.5 h-12 border rounded-lg cursor-pointer transition-colors hover:bg-muted relative overflow-hidden",
                       isToday(day) && "bg-blue-500/10 border-blue-600 border-2",
                       isSelected && !isToday(day) && "border-accent border-2",
                       isSelected && isToday(day) && "bg-blue-500/10 border-blue-600 border-2",
@@ -551,38 +551,38 @@ const Calendar = () => {
                       conflictsForDay.length > 0 && !isToday(day) && "bg-destructive/5"
                     )}
                   >
-                    <div className="flex items-start justify-between">
-                      <div className="text-[11px] font-medium">{day}</div>
+                    {/* Day number row */}
+                    <div className="flex items-center justify-between">
+                      <div className="text-[11px] font-medium leading-none">{day}</div>
                       {isToday(day) && (
-                        <span className="text-[8px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30 px-1 py-0.5 rounded">
+                        <span className="text-[8px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30 px-1 py-0.5 rounded leading-none">
                           Today
                         </span>
                       )}
                     </div>
+                    {/* Events row — always one line, never wraps outside the cell */}
                     {casesForDay.length > 0 && (
-                      <div className="text-[9px]">
-                        <div className="flex flex-wrap gap-0.5 mt-0.5">
-                          {casesForDay.slice(0, 2).map((event, idx) => (
-                            <div
-                              key={idx}
-                              className={cn(
-                                "w-1.5 h-1.5 rounded-full",
-                                event.isHearing ? 'bg-blue-500' :
-                                  (event as any).priority === 'urgent' ? 'bg-red-500' :
-                                    (event as any).priority === 'high' ? 'bg-orange-500' :
-                                      (event as any).priority === 'medium' ? 'bg-yellow-500' : 'bg-green-500'
-                              )}
-                              title={event.isHearing ? 'Next Hearing' : `${(event as any).priority || 'medium'} priority case`}
-                            />
-                          ))}
-                          {casesForDay.length > 2 && (
-                            <span className="text-[9px]">+{casesForDay.length - 2}</span>
-                          )}
-                        </div>
+                      <div className="flex items-center gap-0.5 mt-1 flex-nowrap">
+                        {casesForDay.slice(0, 2).map((event, idx) => (
+                          <div
+                            key={idx}
+                            className={cn(
+                              "w-1.5 h-1.5 rounded-full flex-shrink-0",
+                              event.isHearing ? 'bg-blue-500' :
+                                (event as any).priority === 'urgent' ? 'bg-red-500' : // eslint-disable-line @typescript-eslint/no-explicit-any
+                                  (event as any).priority === 'high' ? 'bg-orange-500' : // eslint-disable-line @typescript-eslint/no-explicit-any
+                                    (event as any).priority === 'medium' ? 'bg-yellow-500' : 'bg-green-500' // eslint-disable-line @typescript-eslint/no-explicit-any
+                            )}
+                            title={event.isHearing ? 'Next Hearing' : `${(event as any).priority || 'medium'} priority case`} // eslint-disable-line @typescript-eslint/no-explicit-any
+                          />
+                        ))}
+                        {casesForDay.length > 2 && (
+                          <span className="text-[8px] text-muted-foreground leading-none flex-shrink-0">
+                            +{casesForDay.length - 2}
+                          </span>
+                        )}
                         {conflictsForDay.length > 0 && (
-                          <div className="text-[9px] text-destructive font-medium mt-0.5">
-                            ⚠ Conflict
-                          </div>
+                          <span className="text-[8px] text-destructive leading-none ml-auto flex-shrink-0" title="Schedule conflict">⚠</span>
                         )}
                       </div>
                     )}
@@ -623,8 +623,8 @@ const Calendar = () => {
                             Next Hearing
                           </Badge>
                         ) : (
-                          <Badge variant="outline" className={`${getPriorityColor((event as any).priority || 'medium')} text-[9px] h-4 px-1`}>
-                            {(event as any).priority || 'medium'}
+                          <Badge variant="outline" className={`${getPriorityColor((event as Case).priority || 'medium')} text-[9px] h-4 px-1`}>
+                            {(event as Case).priority || 'medium'}
                           </Badge>
                         )}
                       </div>
@@ -854,7 +854,6 @@ const Calendar = () => {
         </DialogContent>
       </Dialog>
 
-      {/* AI Conflict Checker */}
       <CaseConflictChecker
         currentCase={editingCase || (isModalOpen ? {
           id: 'temp',
@@ -876,6 +875,7 @@ const Calendar = () => {
           createdAt: new Date(),
           updatedAt: new Date()
         } as Case : undefined)}
+        selectedDate={selectedDate || undefined}
       />
 
       {/* Case Details Popup */}

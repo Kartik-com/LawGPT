@@ -1,10 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
 import {
   Calendar,
   Clock,
@@ -15,18 +14,16 @@ import {
   AlertTriangle,
   Plus,
   Edit,
-  Trash2,
   Gavel,
   Users,
   FileCheck,
   ArrowRight,
-  MapPin,
   Eye
 } from 'lucide-react';
-import { Case, Hearing } from '@/contexts/LegalDataContext';
-import { useLegalData } from '@/contexts/LegalDataContext';
+import { useLegalData, type Case, type Hearing } from '@/contexts/LegalDataContext';
 import { HearingRecordPopup } from './HearingRecordPopup';
 import { HearingViewPopup } from './HearingViewPopup';
+import { HearingPipelinePanel } from './HearingPipelinePanel';
 import { getApiUrl, apiFetch } from '@/lib/api';
 
 interface CaseDetailsPopupProps {
@@ -35,75 +32,77 @@ interface CaseDetailsPopupProps {
   onClose: () => void;
 }
 
+// Helper function to safely parse and validate dates
+const safeParseDate = (date: unknown): Date | undefined => {
+  if (!date) return undefined;
+
+  // Already a valid Date object
+  if (date instanceof Date && !Number.isNaN(date.getTime())) {
+    return date;
+  }
+
+  // Try to parse as string or number
+  const parsed = new Date(date as any); // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed;
+  }
+
+  return undefined;
+};
+
+// Helper function to safely format dates for display
+const formatDateSafe = (date: unknown): string => {
+  const parsed = safeParseDate(date);
+  if (!parsed) return '—';
+
+  try {
+    return parsed.toLocaleDateString('en-IN');
+  } catch {
+    return '—';
+  }
+};
+
+const normalizeHearing = (hearing: Hearing): Hearing => {
+  // CRITICAL: Always preserve the existing ID - never regenerate it
+  // The ID should already be set from mapHearingFromApi or reloadHearings
+  const preservedId = hearing.id || (hearing as any).id || (hearing as any)._id; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  if (!preservedId) {
+    console.error('Hearing missing ID:', hearing);
+    throw new Error('Cannot normalize hearing without ID');
+  }
+
+  return {
+    ...hearing,
+    id: preservedId,
+    hearingDate: safeParseDate(hearing.hearingDate) || new Date(),
+    hearingTime: hearing.hearingTime || undefined,
+    hearingType: hearing.hearingType || 'other',
+    status: hearing.status || 'scheduled',
+    documentsToBring: hearing.documentsToBring || [],
+    attendance: {
+      clientPresent: hearing.attendance?.clientPresent ?? false,
+      opposingPartyPresent: hearing.attendance?.opposingPartyPresent ?? false,
+      witnessesPresent: hearing.attendance?.witnessesPresent || [],
+    },
+    orders: (hearing.orders || []).map(order => ({
+      ...order,
+      orderDate: safeParseDate(order.orderDate) || new Date()
+    })),
+    nextHearingDate: safeParseDate(hearing.nextHearingDate),
+  };
+};
+
 export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpen, onClose }) => {
-  const { getHearingsByCaseId, hearings: allHearings, refreshCase } = useLegalData();
+  const { getHearingsByCaseId, refreshCase } = useLegalData();
   const [showHearingRecord, setShowHearingRecord] = useState(false);
   const [showHearingView, setShowHearingView] = useState(false);
   const [selectedHearing, setSelectedHearing] = useState<Hearing | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [refreshCounter, setRefreshCounter] = useState(0);
   const [localHearings, setLocalHearings] = useState<Hearing[]>([]);
-
-  // Helper function to safely parse and validate dates
-  const safeParseDate = (date: any): Date | undefined => {
-    if (!date) return undefined;
-
-    // Already a valid Date object
-    if (date instanceof Date && !Number.isNaN(date.getTime())) {
-      return date;
-    }
-
-    // Try to parse as string or number
-    const parsed = new Date(date);
-    if (!Number.isNaN(parsed.getTime())) {
-      return parsed;
-    }
-
-    return undefined;
-  };
-
-  // Helper function to safely format dates for display
-  const formatDateSafe = (date: any): string => {
-    const parsed = safeParseDate(date);
-    if (!parsed) return '—';
-
-    try {
-      return parsed.toLocaleDateString('en-IN');
-    } catch (error) {
-      return '—';
-    }
-  };
-
-  const normalizeHearing = (hearing: Hearing): Hearing => {
-    // CRITICAL: Always preserve the existing ID - never regenerate it
-    // The ID should already be set from mapHearingFromApi or reloadHearings
-    const preservedId = hearing.id || (hearing as any)._id;
-
-    if (!preservedId) {
-      console.error('Hearing missing ID:', hearing);
-      throw new Error('Cannot normalize hearing without ID');
-    }
-
-    return {
-      ...hearing,
-      id: preservedId,
-      hearingDate: safeParseDate(hearing.hearingDate) || new Date(),
-      hearingTime: hearing.hearingTime || undefined,
-      hearingType: hearing.hearingType || 'other',
-      status: hearing.status || 'scheduled',
-      documentsToBring: hearing.documentsToBring || [],
-      attendance: {
-        clientPresent: hearing.attendance?.clientPresent ?? false,
-        opposingPartyPresent: hearing.attendance?.opposingPartyPresent ?? false,
-        witnessesPresent: hearing.attendance?.witnessesPresent || [],
-      },
-      orders: (hearing.orders || []).map(order => ({
-        ...order,
-        orderDate: safeParseDate(order.orderDate) || new Date()
-      })),
-      nextHearingDate: safeParseDate(hearing.nextHearingDate),
-    };
-  };
+  const [customPipelineNodes, setCustomPipelineNodes] = useState<Array<{ nodeId: string; name: string }>>([]);
+  const [highlightedHearingId, setHighlightedHearingId] = useState<string | null>(null);
 
   // Get hearings from both global state and local state for maximum reliability
   const globalHearings = case_
@@ -121,7 +120,7 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
   };
 
   // Force reload hearings from API if needed
-  const reloadHearings = async () => {
+  const reloadHearings = useCallback(async () => {
     if (!case_) return;
 
     setIsLoading(true);
@@ -134,9 +133,9 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
         const apiHearings = await response.json();
 
         // Map hearings from API - preserve _id as id
-        const mappedHearings = apiHearings.map((h: any) => {
+        const mappedHearings = apiHearings.map((h: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
           // Create a properly structured hearing object with _id preserved as id
-          const hearing: any = {
+          const hearing: Hearing = {
             id: h._id || h.id, // CRITICAL: Use _id from MongoDB
             caseId: h.caseId,
             hearingDate: h.hearingDate,
@@ -176,28 +175,22 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [case_]);
 
+  // Fetch hearings and pipeline nodes when the popup opens or the case changes
   useEffect(() => {
     if (case_ && isOpen) {
       reloadHearings();
+      // Fetch pipeline nodes so HearingRecordPopup dropdown is in sync
+      apiFetch(getApiUrl(`/api/cases/${case_.id}/pipeline`), { credentials: 'include' })
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          if (data?.customNodes) setCustomPipelineNodes(data.customNodes);
+        })
+        .catch(() => { });
     }
-  }, [case_, isOpen]);
-
-  // Refresh hearings when global hearings state changes
-  useEffect(() => {
-    if (case_) {
-      setRefreshCounter(prev => prev + 1); // Force re-render
-    }
-  }, [allHearings, case_, hearings.length]);
-
-  // Reset local hearings when popup closes
-  useEffect(() => {
-    if (!isOpen) {
-      setLocalHearings([]);
-      setRefreshCounter(0);
-    }
-  }, [isOpen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [case_?.id, isOpen]);
 
   if (!case_) return null;
 
@@ -243,8 +236,15 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
     }
   };
 
-  const getHearingTypeLabel = (type: Hearing['hearingType']) => {
-    switch (type) {
+  /** Returns the display label for a hearing type, including custom pipeline node names */
+  const getHearingTypeLabel = (hearing: any): string => { // eslint-disable-line @typescript-eslint/no-explicit-any
+    // Check customHearingType first — this is what the backend stores for pipeline custom nodes
+    const customId = (hearing as any)?.customHearingType; // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (customId) {
+      const match = customPipelineNodes.find(n => n.nodeId === customId);
+      if (match) return match.name;
+    }
+    switch (hearing.hearingType ?? hearing) {
       case 'first_hearing': return 'First Hearing';
       case 'interim_hearing': return 'Interim Hearing';
       case 'final_hearing': return 'Final Hearing';
@@ -252,7 +252,7 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
       case 'argument_hearing': return 'Argument Hearing';
       case 'judgment_hearing': return 'Judgment Hearing';
       case 'other': return 'Other';
-      default: return type;
+      default: return typeof hearing === 'string' ? hearing : hearing.hearingType ?? 'Other';
     }
   };
 
@@ -346,128 +346,28 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
                 </CardContent>
               </Card>
 
-              {/* Amazon-style Pipeline */}
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <MapPin className="h-5 w-5" />
-                    Case Progress Pipeline
-                  </CardTitle>
-                  <CardDescription>
-                    Track your case through different stages
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center justify-between">
-                    {/* Pipeline Steps */}
-                    <div className="flex items-center space-x-2 flex-1 overflow-x-auto">
-                      {/* Case Filed */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className="w-8 h-8 rounded-full bg-green-500 flex items-center justify-center">
-                          <CheckCircle className="h-4 w-4 text-white" />
-                        </div>
-                        <span className="text-xs text-center">Case Filed</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-
-                      {/* First Hearing */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${sortedHearings.some(h => h.hearingType === 'first_hearing')
-                          ? 'bg-green-500'
-                          : 'bg-gray-300'
-                          }`}>
-                          {sortedHearings.some(h => h.hearingType === 'first_hearing') ? (
-                            <CheckCircle className="h-4 w-4 text-white" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-gray-600" />
-                          )}
-                        </div>
-                        <span className="text-xs text-center">First Hearing</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-
-                      {/* Interim Hearing */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${sortedHearings.some(h => h.hearingType === 'interim_hearing')
-                          ? 'bg-green-500'
-                          : 'bg-gray-300'
-                          }`}>
-                          {sortedHearings.some(h => h.hearingType === 'interim_hearing') ? (
-                            <CheckCircle className="h-4 w-4 text-white" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-gray-600" />
-                          )}
-                        </div>
-                        <span className="text-xs text-center">Interim</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-
-                      {/* Evidence */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${sortedHearings.some(h => h.hearingType === 'evidence_hearing')
-                          ? 'bg-green-500'
-                          : 'bg-gray-300'
-                          }`}>
-                          {sortedHearings.some(h => h.hearingType === 'evidence_hearing') ? (
-                            <CheckCircle className="h-4 w-4 text-white" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-gray-600" />
-                          )}
-                        </div>
-                        <span className="text-xs text-center">Evidence</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-
-                      {/* Arguments */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${sortedHearings.some(h => h.hearingType === 'argument_hearing')
-                          ? 'bg-green-500'
-                          : 'bg-gray-300'
-                          }`}>
-                          {sortedHearings.some(h => h.hearingType === 'argument_hearing') ? (
-                            <CheckCircle className="h-4 w-4 text-white" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-gray-600" />
-                          )}
-                        </div>
-                        <span className="text-xs text-center">Arguments</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-
-                      {/* Final Hearing */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${sortedHearings.some(h => h.hearingType === 'final_hearing')
-                          ? 'bg-green-500'
-                          : 'bg-gray-300'
-                          }`}>
-                          {sortedHearings.some(h => h.hearingType === 'final_hearing') ? (
-                            <CheckCircle className="h-4 w-4 text-white" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-gray-600" />
-                          )}
-                        </div>
-                        <span className="text-xs text-center">Final</span>
-                      </div>
-                      <ArrowRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
-
-                      {/* Judgment */}
-                      <div className="flex flex-col items-center space-y-2 min-w-[70px]">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${sortedHearings.some(h => h.hearingType === 'judgment_hearing')
-                          ? 'bg-green-500'
-                          : 'bg-gray-300'
-                          }`}>
-                          {sortedHearings.some(h => h.hearingType === 'judgment_hearing') ? (
-                            <CheckCircle className="h-4 w-4 text-white" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-gray-600" />
-                          )}
-                        </div>
-                        <span className="text-xs text-center">Judgment</span>
-                      </div>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+              {/* Hearing Pipeline Panel – custom + system nodes with drag-and-drop */}
+              <HearingPipelinePanel
+                caseId={case_.id}
+                hearings={hearings}
+                onCustomNodesChange={setCustomPipelineNodes}
+                onNodeClick={(hearingType) => {
+                  // Find the first hearing matching this node type
+                  const match = sortedHearings.find(h =>
+                    h.hearingType === hearingType ||
+                    (h as any).customHearingType === hearingType // eslint-disable-line @typescript-eslint/no-explicit-any
+                  );
+                  if (match) {
+                    setHighlightedHearingId(match.id);
+                    // Scroll to the hearing card
+                    setTimeout(() => {
+                      document.getElementById(`hearing-${match.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 100);
+                    // Clear highlight after 3s
+                    setTimeout(() => setHighlightedHearingId(null), 3000);
+                  }
+                }}
+              />
 
               {/* Next Hearing Details */}
               {nextHearing && (
@@ -510,7 +410,7 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
                       <div>
                         <span className="font-medium text-sm">Documents to Bring:</span>
                         <ul className="text-sm text-muted-foreground mt-1 space-y-1">
-                          {nextHearing.documentsToBring.map((doc, index) => (
+                          {nextHearing.documentsToBring.map((doc: string, index: number) => (
                             <li key={index} className="flex items-center gap-2">
                               <FileCheck className="h-3 w-3" />
                               {doc}
@@ -569,7 +469,14 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
                   ) : (
                     <div className="space-y-4" key={`hearings-${refreshCounter}`}>
                       {sortedHearings.map((hearing) => (
-                        <div key={`${hearing.id}-${refreshCounter}`} className="border rounded-lg p-4 space-y-3">
+                        <div
+                          key={`${hearing.id}-${refreshCounter}`}
+                          id={`hearing-${hearing.id}`}
+                          className={`border rounded-lg p-4 space-y-3 transition-all duration-500 ${highlightedHearingId === hearing.id
+                            ? 'ring-2 ring-primary border-primary bg-primary/5'
+                            : ''
+                            }`}
+                        >
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-3">
                               <div className="flex items-center gap-2">
@@ -619,7 +526,7 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
                           <div className="grid grid-cols-2 gap-4 text-sm">
                             <div>
                               <span className="font-medium">Type:</span>
-                              <span className="ml-2">{getHearingTypeLabel(hearing.hearingType)}</span>
+                              <span className="ml-2">{getHearingTypeLabel(hearing)}</span>
                             </div>
                             <div>
                               <span className="font-medium">Court:</span>
@@ -637,13 +544,13 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
                           {hearing.orders.length > 0 && (
                             <div>
                               <span className="font-medium text-sm">Orders:</span>
-                              <div className="mt-1 space-y-1">
-                                {hearing.orders.map((order, index) => (
-                                  <div key={index} className="text-sm text-muted-foreground">
+                              <ul className="mt-2 space-y-2">
+                                {hearing.orders.map((order: any, index: number) => ( // eslint-disable-line @typescript-eslint/no-explicit-any
+                                  <li key={index} className="bg-muted/30 p-2 rounded border border-muted-foreground/10">
                                     <span className="font-medium">{order.orderType}:</span> {order.orderDetails}
-                                  </div>
+                                  </li>
                                 ))}
-                              </div>
+                              </ul>
                             </div>
                           )}
 
@@ -685,35 +592,26 @@ export const CaseDetailsPopup: React.FC<CaseDetailsPopupProps> = ({ case_, isOpe
         case_={case_}
         hearing={selectedHearing}
         isOpen={showHearingRecord}
+        customPipelineNodes={customPipelineNodes}
         onClose={() => {
           setShowHearingRecord(false);
           setSelectedHearing(null);
         }}
         onHearingSaved={async () => {
-          // Refetch the case to get updated nextHearing field and update global state
           if (case_?.id) {
             try {
               await refreshCase(case_.id);
-              console.log('[CaseDetailsPopup] Case refreshed successfully');
             } catch (error) {
               console.error('Failed to refresh case:', error);
             }
           }
-
-          // Force reload hearings from API after case refresh completes
           await new Promise(resolve => setTimeout(resolve, 800));
           await reloadHearings();
-
-          // Force re-render
           setRefreshCounter(prev => prev + 1);
         }}
         onHearingDeleted={(hearingId) => {
           removeHearingFromLocalState(hearingId);
-
-          // Also reload from API to ensure consistency
-          setTimeout(() => {
-            reloadHearings();
-          }, 200);
+          setTimeout(() => { reloadHearings(); }, 200);
         }}
       />
     </>

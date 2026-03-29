@@ -18,6 +18,7 @@ interface UseFormAutoSaveOptions {
  * // Clear saved data after successful submission
  * clearSavedData();
  */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function useFormAutoSave<T extends Record<string, any>>(
     formKey: string,
     formData: T,
@@ -25,7 +26,7 @@ export function useFormAutoSave<T extends Record<string, any>>(
 ) {
     const { debounceMs = 500, enabled = true } = options;
     const timeoutRef = useRef<NodeJS.Timeout | null>(null);
-    const storageKey = `lawgpt_form_draft_${formKey}`;
+    const storageKey = `juriq_form_draft_${formKey}`;
 
     // Save form data to localStorage with debouncing
     useEffect(() => {

@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
+import React, { type ReactNode, createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+
 import { getApiUrl, apiFetch } from '@/lib/api';
 
 interface NotificationSettings {
@@ -29,6 +30,10 @@ interface User {
   id: string;
   name: string;
   email: string;
+  recoveryEmail?: string;
+  recoveryGoogleId?: string | null;
+  googleId?: string | null;
+  authProviders?: string[];
   role: 'lawyer' | 'assistant' | 'admin';
   emailVerified?: boolean;
   onboardingCompleted?: boolean;
@@ -87,41 +92,39 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
+// Session boundaries are now strictly governed by secure backend cookies
+// and synchronous /validate calls, destroying old frontend fallbacks.
+
 export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [authState, setAuthState] = useState<"loading" | "authenticated" | "unauthenticated" | "unknown">("loading");
   // Guard: prevents refreshUser() from re-authenticating while logout is in progress
   const isLoggingOut = useRef(false);
+  const hasInitialized = useRef(false);
 
-  const persistUser = useCallback((userData: User | null) => {
+  const persistUser = useCallback((userData: User | null, shouldClearCookies = false) => {
     if (userData) {
       setUser(userData);
-      // JWT is stored in httpOnly cookie only — no sensitive data in localStorage
+      setAuthState("authenticated");
     } else {
       setUser(null);
-      // Clean up any stale data from previous sessions
-      localStorage.removeItem('legal_pro_user');
-      // Clear cookies (belt-and-suspenders alongside httpOnly cookie cleared by backend)
-      document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=' + window.location.hostname + ';';
-      document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
-      const hostname = window.location.hostname;
-      const parts = hostname.split('.');
-      if (parts.length > 1) {
-        const domain = '.' + parts.slice(-2).join('.');
-        document.cookie = `token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=${domain};`;
+      setAuthState("unauthenticated");
+      
+      if (shouldClearCookies) {
+        // Clear cookies generically from frontend just in case backend fails
+        document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=' + window.location.hostname + ';';
+        document.cookie = 'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
+        document.cookie = 'is_authenticated=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
       }
     }
   }, []);
 
   const refreshUser = useCallback(async () => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
-
       const res = await apiFetch(getApiUrl('/api/v1/auth/me'), {
         credentials: 'include',
         cache: 'no-store',
-        signal: controller.signal,
         headers: {
           'Cache-Control': 'no-cache, no-store, must-revalidate',
           'Pragma': 'no-cache',
@@ -129,10 +132,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         }
       });
 
-      clearTimeout(timeoutId);
-
       if (res.status === 401) {
-        // Access token may have expired — attempt silent refresh using the refresh cookie
+        // user not logged in → expected
         // Skip refresh entirely if logout is in progress to prevent re-login after logout
         if (isLoggingOut.current) { persistUser(null); return; }
         try {
@@ -163,89 +164,117 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       if (!res.ok) { persistUser(null); return; }
       const data = await res.json();
       persistUser(data.user ? data.user as User : null);
-    } catch (error: any) {
-      if (error.name !== 'AbortError') persistUser(null);
+    } catch (error: unknown) {
+      if ((error as any).name !== 'AbortError') persistUser(null); // eslint-disable-line @typescript-eslint/no-explicit-any
     }
   }, [persistUser]);
 
   useEffect(() => {
     let mounted = true;
-    let visibilityTimeout: NodeJS.Timeout | null = null;
-    let focusTimeout: NodeJS.Timeout | null = null;
 
-    const init = async () => {
+    const runGlobalAuthGuard = async () => {
       try {
-        // Always validate session on mount - don't trust localStorage
-        await refreshUser();
-      } catch (error) {
-        // Clear any stale auth data on error
-        persistUser(null);
-      } finally {
-        // Always set loading to false, even if refresh fails
+        setAuthState("loading");
+        
+        // 1. Core verification against new /validate endpoint
+        const valRes = await apiFetch(getApiUrl('/api/v1/auth/validate'), {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' }
+        });
+        
+        const valData = await valRes.json();
+        
+        if (!valData.authenticated) {
+          if (mounted) {
+            persistUser(null);
+            setIsLoading(false);
+          }
+          return;
+        }
+
+        // 3. GLOBAL AUTH GUARD (IF AUTHENTICATED -> NO RENDER OF LOGIN)
+        const p = window.location.pathname;
+        if (['/login', '/signup', '/forgot-password', '/reset-password'].includes(p)) {
+           // 4. HARD REDIRECT
+           window.location.replace('/dashboard');
+           return;
+        }
+
+        // 2. We are validated. Fetch context profile memory.
+        const res = await apiFetch(getApiUrl('/api/v1/auth/me'), {
+          credentials: 'include',
+          cache: 'no-store'
+        });
+        
+        if (!res.ok) {
+           // if /me fails but /validate succeeds, try full refresh
+           await refreshUser();
+           if (mounted) setIsLoading(false);
+           return;
+        }
+        
+        const data = await res.json();
         if (mounted) {
+          persistUser(data.user as User);
+          setIsLoading(false);
+        }
+      } catch (err) {
+        if (mounted) {
+          persistUser(null);
           setIsLoading(false);
         }
       }
     };
 
-    // Set a timeout to ensure loading doesn't hang forever
-    const timeout = setTimeout(() => {
-      if (mounted) {
-        setIsLoading(false);
-      }
-    }, 5000); // Max 5 seconds for initial load
+    runGlobalAuthGuard();
 
-    init();
-
-    // Handle browser back/forward cache (bfcache) - always revalidate
-    const handlePageShow = (event: PageTransitionEvent) => {
-      // Always revalidate auth state when page is shown
-      // This prevents stale auth state when using browser back/forward buttons
-      if (event.persisted && mounted) {
-        refreshUser();
-      }
-    };
-
-    // Also handle visibility change (tab switching) - debounced
-    const handleVisibilityChange = () => {
-      if (!document.hidden && mounted) {
-        // Debounce to prevent excessive calls
-        if (visibilityTimeout) clearTimeout(visibilityTimeout);
-        visibilityTimeout = setTimeout(() => {
-          if (mounted) {
-            refreshUser();
+    // 6. PAGE VISIBILITY + PAGESHOW HANDLING
+    const handlePageShow = async (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        // BFCache restored detected. Force aggressive revalidation.
+        try {
+          const res = await apiFetch(getApiUrl('/api/v1/auth/validate'), {
+             credentials: 'include',
+             cache: 'no-store'
+          });
+          const data = await res.json();
+          if (data.authenticated) {
+            const path = window.location.pathname;
+            if (['/login', '/signup', '/forgot-password'].includes(path) || path === '/') {
+              window.location.replace('/dashboard');
+            }
           }
-        }, 500);
-      }
-    };
-
-    // Handle focus events (window regains focus) - debounced
-    const handleFocus = () => {
-      if (focusTimeout) clearTimeout(focusTimeout);
-      focusTimeout = setTimeout(() => {
-        if (mounted) {
-          refreshUser();
+        } catch {
+          // ignore background errors
         }
-      }, 500);
+      }
     };
 
     window.addEventListener('pageshow', handlePageShow);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleFocus);
+
+    // 7. GLOBAL 401 UNAUTHORIZED LISTENER
+    // Triggered by apiFetch when a token refresh fails
+    const handleUnauthorized = () => {
+      console.warn('Handling global auth:unauthorized event');
+      persistUser(null, true);
+      if (!isLoggingOut.current) {
+        window.location.replace('/login');
+      }
+    };
+
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
 
     return () => {
       mounted = false;
-      clearTimeout(timeout);
       window.removeEventListener('pageshow', handlePageShow);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleFocus);
-      if (visibilityTimeout) clearTimeout(visibilityTimeout);
-      if (focusTimeout) clearTimeout(focusTimeout);
+      window.removeEventListener('auth:unauthorized', handleUnauthorized);
     };
   }, [refreshUser, persistUser]);
 
   const login = async (email: string, password: string): Promise<{ success: boolean; error?: string; errorCode?: string }> => {
     setIsLoading(true);
+    setAuthState("loading");
     try {
       // Clear any existing auth state before login
       persistUser(null);
@@ -272,17 +301,20 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
 
       if (data.user) {
-        persistUser(data.user as User);
-        setIsLoading(false);
+        // 5. HISTORY STACK ELIMINATION
+        // We do NOT use React Router here to jump. We trigger a real hard redirect destroying backward trace natively.
+        window.location.replace('/dashboard');
         return { success: true };
       } else {
         persistUser(null);
         setIsLoading(false);
+        setAuthState("unauthenticated");
         return { success: false, error: 'Invalid response from server' };
       }
-    } catch (error) {
+    } catch {
       persistUser(null);
       setIsLoading(false);
+      setAuthState("unauthenticated");
       return { success: false, error: 'Network error occurred' };
     }
   };
@@ -303,62 +335,41 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       if (!res.ok) {
         persistUser(null);
         setIsLoading(false);
+        setAuthState("unauthenticated");
         return { success: false, error: data.error || 'Registration failed', errorCode: data.errorCode };
       }
 
       persistUser(data.user as User);
       setIsLoading(false);
+      setAuthState("authenticated");
       return { success: true };
-    } catch (error) {
+    } catch {
       persistUser(null);
       setIsLoading(false);
+      setAuthState("unauthenticated");
       return { success: false, error: 'Network error occurred' };
     }
   };
 
   const logout = async () => {
-    // Set guard immediately — prevents any concurrent refreshUser() from re-logging in
     isLoggingOut.current = true;
+    setIsLoading(true);
     try {
-      // Clear local state first
-      persistUser(null);
-
-      // Attempt server logout
       await apiFetch(getApiUrl('/api/v1/auth/logout'), {
         method: 'POST',
         credentials: 'include',
-        cache: 'no-store'
       });
     } catch (error) {
-      console.error('Logout request failed:', error);
+      console.error('Logout error:', error);
     } finally {
-      // Always clear local state regardless of server response
-      persistUser(null);
-
-      // Clear all cookies manually with all possible configurations
-      const hostname = window.location.hostname;
-      const cookiesToClear = [
-        'token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;',
-        `token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=${hostname};`,
-      ];
-
-      // Try clearing with parent domain if applicable
-      const parts = hostname.split('.');
-      if (parts.length > 1) {
-        const domain = '.' + parts.slice(-2).join('.');
-        cookiesToClear.push(`token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/; domain=${domain};`);
-      }
-
-      cookiesToClear.forEach(cookie => {
-        document.cookie = cookie;
-      });
-
-      // Clear sessionStorage and localStorage completely
-      sessionStorage.clear();
-      localStorage.removeItem('legal_pro_user');
-
-      // Use replace instead of href to prevent back button from showing protected pages
-      // This removes the current page from browser history
+      // This call handles clearing memory (setUser(null)), authState, 
+      // localStorage (SESSION_FLAG), and all cookie variants.
+      persistUser(null, true);
+      
+      setIsLoading(false);
+      isLoggingOut.current = false;
+      
+      // Use replace to prevent the protected page from staying in history
       window.location.replace('/login');
     }
   };
@@ -378,7 +389,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
 
       return { success: true, message: data.message };
-    } catch (error) {
+    } catch {
       return { success: false, error: 'Network error occurred' };
     }
   };
@@ -398,7 +409,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       }
 
       return { success: true, message: data.message };
-    } catch (error) {
+    } catch {
       return { success: false, error: 'Network error occurred' };
     }
   };
@@ -414,6 +425,17 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     isLoading,
     isAuthenticated: !!user
   };
+
+  if (authState === "loading") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+          <p className="text-sm font-medium text-foreground">Checking session...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <AuthContext.Provider value={value}>

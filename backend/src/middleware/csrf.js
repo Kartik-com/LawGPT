@@ -29,6 +29,11 @@ const CSRF_EXEMPT_PATTERNS = [
     /\/auth\/resend-verification$/,
     /\/auth\/csrf-token$/, // Endpoint itself
     /\/auth\/change-password$/, // Requires auth but user sends old+new password
+    /\/internal\/admin\//, // Admin Control Plane server-to-server routes
+    /\/auth\/google$/, // Google OAuth initiation (GET redirect)
+    /\/auth\/google\/callback$/, // Google OAuth callback (GET redirect)
+    /\/auth\/google\/link$/, // Google account linking initiation (GET, requires auth via signed state)
+    /\/auth\/google\/link\/callback$/, // Google account link callback (GET redirect from Google)
 ];
 
 function isExempt(req) {
@@ -41,7 +46,7 @@ function generateToken() {
 }
 
 // ── Middleware: issue CSRF token ───────────────────────────────────────────────
-export function setCsrfToken(req, res, next) {
+export function setCsrfToken(req, res) {
     let token = req.cookies?.['csrf-token'];
     if (!token) {
         token = generateToken();
@@ -62,9 +67,9 @@ export function setCsrfToken(req, res, next) {
 // ── Middleware: validate CSRF token ───────────────────────────────────────────
 export function csrfProtection(req, res, next) {
     // Only enforce on mutating methods
-    if (!MUTATING_METHODS.has(req.method)) return next();
+    if (!MUTATING_METHODS.has(req.method)) { return next(); }
     // Exempt public auth routes (login, register, refresh, reactivate, etc.)
-    if (isExempt(req)) return next();
+    if (isExempt(req)) { return next(); }
 
 
     const cookieToken = req.cookies?.['csrf-token'];
@@ -93,5 +98,5 @@ export function csrfProtection(req, res, next) {
         });
     }
 
-    next();
+    return next();
 }

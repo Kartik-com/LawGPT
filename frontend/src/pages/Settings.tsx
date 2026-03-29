@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   Lock
 } from 'lucide-react';
+
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -31,6 +32,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+
+// Inline Google "G" logo — no external dependency
+const GoogleIcon = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
+    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/>
+    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+  </svg>
+);
 
 const defaultNotificationSettings = {
   emailAlerts: true,
@@ -67,10 +78,16 @@ const Settings = () => {
   const [isSavingPreferences, setIsSavingPreferences] = useState(false);
   const [isSavingSecurity, setIsSavingSecurity] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isUnlinking, setIsUnlinking] = useState(false);
+  const [isLinking, setIsLinking] = useState(false);
+  const [isRelinking, setIsRelinking] = useState(false);
 
   // Dialog states
   const [showPasswordDialog, setShowPasswordDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showRelinkDialog, setShowRelinkDialog] = useState(false);
+  const [showImportDialog, setShowImportDialog] = useState(false);
+  const [linkingError, setLinkingError] = useState<{ title: string; message: string } | null>(null);
 
   // Password change state
   const [passwordData, setPasswordData] = useState({
@@ -91,6 +108,7 @@ const Settings = () => {
   const [profileData, setProfileData] = useState({
     name: '',
     email: '',
+    recoveryEmail: '',
     fullName: '',
     barCouncilNumber: '',
     lawFirmName: '',
@@ -118,6 +136,7 @@ const Settings = () => {
     setProfileData({
       name: user.name || '',
       email: user.email || '',
+      recoveryEmail: user.recoveryEmail || '',
       fullName: user.profile?.fullName || '',
       barCouncilNumber: user.profile?.barCouncilNumber || '',
       lawFirmName: user.profile?.lawFirmName || '',
@@ -137,7 +156,7 @@ const Settings = () => {
     // Load preferences from user data
     // IMPORTANT: for theme, use localStorage as source of truth (reflects navbar toggle)
     // so we never overwrite a theme the user just set via the header toggle.
-    const lsTheme = localStorage.getItem('legal-pro-theme') as 'light' | 'dark' | 'system' | null;
+    const lsTheme = localStorage.getItem('juriq-theme') as 'light' | 'dark' | 'system' | null;
     const userPreferences = {
       ...defaultPreferenceSettings,
       ...(user.preferences || {}),
@@ -158,6 +177,57 @@ const Settings = () => {
     });
   }, [user]);
 
+  // Handle Google linking redirect results (?linkSuccess=true or ?linkError=CODE)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linkSuccess = params.get('linkSuccess');
+    const linkError = params.get('linkError') || params.get('link_error');
+    if (!linkSuccess && !linkError) return;
+
+    window.history.replaceState(null, '', window.location.pathname);
+
+    if (linkSuccess === 'true') {
+      const verifySuccess = async () => {
+        try {
+          // Always refresh user state from server — let the DB state determine linked status.
+          // Do not gate this on a condition; if linking succeeded the user object will reflect it.
+          await refreshUser();
+          toast({ title: 'Google account linked successfully', description: 'You can now sign in with this Google account or your primary email.' });
+        } catch {
+          toast({ title: 'Link failed', description: 'Google linking verification failed.', variant: 'destructive' });
+        }
+      };
+      verifySuccess();
+    } else if (linkError) {
+      const msgs: Record<string, string> = {
+        SAME_AS_PRIMARY_EMAIL: 'Same as primary email',
+        RECOVERY_EMAIL_EXISTS: 'RECOVERY_EMAIL_EXISTS',
+        EMAIL_ALREADY_USED: 'Email already used',
+        EMAIL_ALREADY_IN_USE: 'This email is already used in another account',
+        GOOGLE_ALREADY_LINKED: 'A Google account is already linked to your account.',
+        GOOGLE_ACCOUNT_ALREADY_IN_USE: 'This Google account is already linked to a different Juriq account.',
+        EMAIL_MISMATCH: 'The Google account email must match your Juriq account email.',
+        STATE_MISMATCH: 'Security check failed. Please try again.',
+        SESSION_EXPIRED: 'Your session expired. Please log in and try again.',
+        ACCESS_DENIED: 'Google account linking was cancelled.',
+        OAUTH_CANCELLED: 'Google login was cancelled.',
+        SERVER_ERROR: 'An unexpected error occurred. Please try again.',
+        OAUTH_ERROR: 'OAuth failed'
+      };
+      
+      if (linkError === 'RECOVERY_EMAIL_EXISTS') {
+        setShowRelinkDialog(true);
+      } else {
+        toast({
+          title: 'Google linking failed',
+          description: msgs[linkError] ?? 'Unknown error',
+          variant: 'destructive',
+        });
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Validation functions
   const validateEmail = (email: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -166,7 +236,7 @@ const Settings = () => {
 
   const validatePhone = (phone: string) => {
     if (!phone.trim()) return true; // Optional field
-    const phoneRegex = /^[\d\s\+\-\(\)]+$/;
+    const phoneRegex = /^[\d\s+\-()]+$/;
     return phoneRegex.test(phone);
   };
 
@@ -192,6 +262,7 @@ const Settings = () => {
         setProfileData(prev => ({
           ...prev,
           name: data.user.name || prev.name,
+          recoveryEmail: data.user.recoveryEmail !== undefined ? (data.user.recoveryEmail || '') : prev.recoveryEmail,
           lawFirmName: data.user.profile?.lawFirmName || prev.lawFirmName,
           practiceAreas: data.user.profile?.practiceAreas || prev.practiceAreas,
           courtLevels: data.user.profile?.courtLevels || prev.courtLevels,
@@ -231,6 +302,26 @@ const Settings = () => {
       return;
     }
 
+    // Validate recovery email
+    if (profileData.recoveryEmail) {
+      if (profileData.recoveryEmail.trim().toLowerCase() === profileData.email.trim().toLowerCase()) {
+        toast({
+          title: 'Invalid recovery email',
+          description: 'Recovery email cannot be the same as your primary email',
+          variant: 'destructive'
+        });
+        return;
+      }
+      if (!validateEmail(profileData.recoveryEmail)) {
+        toast({
+          title: 'Invalid recovery email',
+          description: 'Please enter a valid recovery email address',
+          variant: 'destructive'
+        });
+        return;
+      }
+    }
+
     // Validate phone
     if (profileData.phoneNumber && !validatePhone(profileData.phoneNumber)) {
       toast({
@@ -251,7 +342,7 @@ const Settings = () => {
       return;
     }
 
-    saveSettings({
+    const updates: Record<string, unknown> = {
       name: profileData.name.trim(),
       profile: {
         lawFirmName: profileData.lawFirmName.trim(),
@@ -263,7 +354,15 @@ const Settings = () => {
         state: profileData.state.trim(),
         country: profileData.country.trim()
       }
-    }, "Profile updated successfully", setIsSavingProfile);
+    };
+
+    // Only update recovery email if NOT currently linked via Google
+    // Use authProviders as the source of truth (same signal as the disabled-field condition)
+    if (!user?.authProviders?.includes('google')) {
+      updates.recoveryEmail = profileData.recoveryEmail.trim();
+    }
+
+    saveSettings(updates, "Profile updated successfully", setIsSavingProfile);
   };
 
   const handleSaveNotifications = () => {
@@ -360,7 +459,7 @@ const Settings = () => {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `lawgpt-data-export-${Date.now()}.json`;
+      a.download = `juriq-data-export-${Date.now()}.json`;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
@@ -370,7 +469,8 @@ const Settings = () => {
         title: 'Export successful',
         description: 'Your data has been downloaded'
       });
-    } catch (error) {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    } catch (_error) {
       toast({
         title: 'Export failed',
         description: 'Unable to export data. Please try again.',
@@ -382,6 +482,10 @@ const Settings = () => {
   };
 
   const handleImportData = () => {
+    setShowImportDialog(true);
+  };
+
+  const handleProcessImport = () => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.json';
@@ -402,6 +506,7 @@ const Settings = () => {
           title: 'Import feature',
           description: 'Data import functionality is under development. Your file has been validated successfully.',
         });
+        setShowImportDialog(false);
       } catch (error) {
         toast({
           title: 'Import failed',
@@ -466,6 +571,65 @@ const Settings = () => {
     }
   };
 
+  const handleLinkGoogle = async () => {
+    setIsLinking(true);
+    try {
+      await fetch(getApiUrl('/api/v1/health'));
+    } catch {
+      // ignore
+    }
+    // Use replace() so the OAuth initiation URL is NOT added to browser history.
+    // This ensures that hitting 'Back' from Google's screen returns to Settings,
+    // rather than hitting the link-initiation endpoint again.
+    window.location.replace(getApiUrl('/api/v1/auth/google/link'));
+  };
+
+  const handleRelinkGoogle = async () => {
+    setIsRelinking(true);
+    try {
+      const res = await apiFetch(getApiUrl('/api/v1/auth/google/relink'), { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'Failed to replace recovery email');
+      }
+      setShowRelinkDialog(false);
+      await refreshUser();
+      toast({ title: 'Recovery email updated', description: 'Your new recovery email has been set.' });
+    } catch (error) {
+      toast({
+        title: 'Error',
+        description: error instanceof Error ? error.message : 'Failed to update recovery email.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsRelinking(false);
+    }
+  };
+
+  const handleUnlinkGoogle = async () => {
+    setIsUnlinking(true);
+    try {
+      const res = await apiFetch(getApiUrl('/api/v1/auth/google/unlink'), { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'Failed to unlink Google account');
+      }
+      // Immediately clear local state so the field goes blank right away
+      // without waiting for the full refreshUser → useEffect → re-render cycle
+      setProfileData(prev => ({ ...prev, recoveryEmail: '' }));
+      await refreshUser();
+      toast({ title: 'Recovery email unlinked', description: 'Your Google recovery email has been removed.' });
+    } catch (error) {
+      toast({
+        title: 'Unlink failed',
+        description: error instanceof Error ? error.message : 'Unable to unlink Google account.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsUnlinking(false);
+    }
+  };
+
   return (
     <div className="space-y-2 md:space-y-3">
       {/* Header */}
@@ -508,22 +672,42 @@ const Settings = () => {
           <div className="grid grid-cols-2 gap-2">
             <div>
               <Label htmlFor="name" className="text-xs">Display Name *</Label>
-              <Input id="name" value={profileData.name} onChange={(e) => setProfileData(prev => ({ ...prev, name: e.target.value }))} placeholder="Your display name" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+              <Input id="name" value={profileData.name || ''} onChange={(e) => setProfileData(prev => ({ ...prev, name: e.target.value }))} placeholder="Your display name" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
             </div>
             <div>
-              <Label htmlFor="email" className="text-xs">Email Address</Label>
-              <Input id="email" type="email" value={profileData.email} disabled placeholder="your@email.com" className="bg-muted h-7 text-xs mt-0.5" />
+              <Label htmlFor="email" className="text-xs">Primary Email Address</Label>
+              <Input id="email" type="email" value={profileData.email || ''} disabled placeholder="your@email.com" className="bg-muted h-7 text-xs mt-0.5" />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <Label htmlFor="phoneNumber" className="text-xs">Phone Number</Label>
-              <Input id="phoneNumber" value={profileData.phoneNumber} onChange={(e) => setProfileData(prev => ({ ...prev, phoneNumber: e.target.value }))} placeholder="+91 98765 43210" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+              <Label htmlFor="recoveryEmail" className="text-xs">
+                Recovery Email (Optional) {user?.authProviders?.includes('google') && <span className="text-[10px] text-green-500 ml-1 font-semibold flex items-center gap-0.5 inline-flex"><Shield className="h-2.5 w-2.5" /> Google Verified</span>}
+              </Label>
+              <Input
+                id="recoveryEmail"
+                type="email"
+                value={profileData.recoveryEmail || ''}
+                onChange={(e) => setProfileData(prev => ({ ...prev, recoveryEmail: e.target.value }))}
+                placeholder="backup@email.com"
+                disabled={isSavingProfile || !!user?.authProviders?.includes('google')}
+                className={`h-7 text-xs mt-0.5 ${user?.authProviders?.includes('google') ? 'bg-muted/50 cursor-not-allowed font-medium' : ''}`}
+              />
+              {user?.authProviders?.includes('google') && (
+                <p className="text-[9px] text-muted-foreground mt-0.5">Managed via Security & Privacy settings</p>
+              )}
             </div>
             <div>
+              <Label htmlFor="phoneNumber" className="text-xs">Phone Number</Label>
+              <Input id="phoneNumber" value={profileData.phoneNumber || ''} onChange={(e) => setProfileData(prev => ({ ...prev, phoneNumber: e.target.value }))} placeholder="+91 98765 43210" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
               <Label htmlFor="lawFirmName" className="text-xs">Law Firm/Organization</Label>
-              <Input id="lawFirmName" value={profileData.lawFirmName} onChange={(e) => setProfileData(prev => ({ ...prev, lawFirmName: e.target.value }))} placeholder="Your law firm name" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+              <Input id="lawFirmName" value={profileData.lawFirmName || ''} onChange={(e) => setProfileData(prev => ({ ...prev, lawFirmName: e.target.value }))} placeholder="Your law firm name" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
             </div>
           </div>
 
@@ -551,21 +735,21 @@ const Settings = () => {
 
           <div>
             <Label htmlFor="address" className="text-xs">Office Address</Label>
-            <Textarea id="address" value={profileData.address} onChange={(e) => setProfileData(prev => ({ ...prev, address: e.target.value }))} placeholder="Street address" rows={2} disabled={isSavingProfile} className="text-xs mt-0.5" />
+            <Textarea id="address" value={profileData.address || ''} onChange={(e) => setProfileData(prev => ({ ...prev, address: e.target.value }))} placeholder="Street address" rows={2} disabled={isSavingProfile} className="text-xs mt-0.5" />
           </div>
 
           <div className="grid grid-cols-3 gap-2">
             <div>
               <Label htmlFor="city" className="text-xs">City</Label>
-              <Input id="city" value={profileData.city} onChange={(e) => setProfileData(prev => ({ ...prev, city: e.target.value }))} placeholder="City" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+              <Input id="city" value={profileData.city || ''} onChange={(e) => setProfileData(prev => ({ ...prev, city: e.target.value }))} placeholder="City" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
             </div>
             <div>
               <Label htmlFor="state" className="text-xs">State</Label>
-              <Input id="state" value={profileData.state} onChange={(e) => setProfileData(prev => ({ ...prev, state: e.target.value }))} placeholder="State" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+              <Input id="state" value={profileData.state || ''} onChange={(e) => setProfileData(prev => ({ ...prev, state: e.target.value }))} placeholder="State" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
             </div>
             <div>
               <Label htmlFor="country" className="text-xs">Country</Label>
-              <Input id="country" value={profileData.country} onChange={(e) => setProfileData(prev => ({ ...prev, country: e.target.value }))} placeholder="Country" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
+              <Input id="country" value={profileData.country || ''} onChange={(e) => setProfileData(prev => ({ ...prev, country: e.target.value }))} placeholder="Country" disabled={isSavingProfile} className="h-7 text-xs mt-0.5" />
             </div>
           </div>
 
@@ -594,21 +778,21 @@ const Settings = () => {
                 <Label htmlFor="emailAlerts" className="text-xs font-medium">Email Alerts</Label>
                 <p className="text-[10px] text-muted-foreground">Notifications via email</p>
               </div>
-              <Switch id="emailAlerts" checked={notifications.emailAlerts} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, emailAlerts: checked }))} disabled={isSavingNotifications} />
+              <Switch id="emailAlerts" checked={!!notifications.emailAlerts} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, emailAlerts: checked }))} disabled={isSavingNotifications} />
             </div>
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="smsAlerts" className="text-xs font-medium">SMS Alerts</Label>
                 <p className="text-[10px] text-muted-foreground">Notifications via SMS</p>
               </div>
-              <Switch id="smsAlerts" checked={notifications.smsAlerts} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, smsAlerts: checked }))} disabled={isSavingNotifications} />
+              <Switch id="smsAlerts" checked={!!notifications.smsAlerts} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, smsAlerts: checked }))} disabled={isSavingNotifications} />
             </div>
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="pushNotifications" className="text-xs font-medium">Push Notifications</Label>
                 <p className="text-[10px] text-muted-foreground">Browser push notifications</p>
               </div>
-              <Switch id="pushNotifications" checked={notifications.pushNotifications} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, pushNotifications: checked }))} disabled={isSavingNotifications} />
+              <Switch id="pushNotifications" checked={!!notifications.pushNotifications} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, pushNotifications: checked }))} disabled={isSavingNotifications} />
             </div>
             <Separator />
             <div className="flex items-center justify-between">
@@ -616,28 +800,28 @@ const Settings = () => {
                 <Label htmlFor="hearingReminders" className="text-xs font-medium">Hearing Reminders</Label>
                 <p className="text-[10px] text-muted-foreground">Court hearing reminders</p>
               </div>
-              <Switch id="hearingReminders" checked={notifications.hearingReminders} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, hearingReminders: checked }))} disabled={isSavingNotifications} />
+              <Switch id="hearingReminders" checked={!!notifications.hearingReminders} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, hearingReminders: checked }))} disabled={isSavingNotifications} />
             </div>
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="clientUpdates" className="text-xs font-medium">Client Updates</Label>
                 <p className="text-[10px] text-muted-foreground">Client case updates</p>
               </div>
-              <Switch id="clientUpdates" checked={notifications.clientUpdates} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, clientUpdates: checked }))} disabled={isSavingNotifications} />
+              <Switch id="clientUpdates" checked={!!notifications.clientUpdates} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, clientUpdates: checked }))} disabled={isSavingNotifications} />
             </div>
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="billingAlerts" className="text-xs font-medium">Billing Alerts</Label>
                 <p className="text-[10px] text-muted-foreground">Payment & invoice alerts</p>
               </div>
-              <Switch id="billingAlerts" checked={notifications.billingAlerts} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, billingAlerts: checked }))} disabled={isSavingNotifications} />
+              <Switch id="billingAlerts" checked={!!notifications.billingAlerts} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, billingAlerts: checked }))} disabled={isSavingNotifications} />
             </div>
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="weeklyReports" className="text-xs font-medium">Weekly Reports</Label>
                 <p className="text-[10px] text-muted-foreground">Weekly activity summary</p>
               </div>
-              <Switch id="weeklyReports" checked={notifications.weeklyReports} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, weeklyReports: checked }))} disabled={isSavingNotifications} />
+              <Switch id="weeklyReports" checked={!!notifications.weeklyReports} onCheckedChange={(checked) => setNotifications(prev => ({ ...prev, weeklyReports: checked }))} disabled={isSavingNotifications} />
             </div>
             <Button onClick={handleSaveNotifications} disabled={isSavingNotifications} size="sm" className="h-7 text-xs w-full">
               {isSavingNotifications && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
@@ -658,7 +842,7 @@ const Settings = () => {
           <CardContent className="px-3 pb-3 pt-0 space-y-2">
             <div>
               <Label htmlFor="theme" className="text-xs">Theme</Label>
-              <Select value={preferences.theme} onValueChange={(value) => setPreferences(prev => ({ ...prev, theme: value }))} disabled={isSavingPreferences}>
+              <Select value={String(preferences.theme || "light")} onValueChange={(value) => setPreferences(prev => ({ ...prev, theme: value }))} disabled={isSavingPreferences}>
                 <SelectTrigger className="h-7 text-xs mt-0.5"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="light">Light</SelectItem>
@@ -669,7 +853,7 @@ const Settings = () => {
             </div>
             <div>
               <Label htmlFor="language" className="text-xs">Language</Label>
-              <Select value={preferences.language} onValueChange={(value) => setPreferences(prev => ({ ...prev, language: value }))} disabled={isSavingPreferences}>
+              <Select value={String(preferences.language || "en-IN")} onValueChange={(value) => setPreferences(prev => ({ ...prev, language: value }))} disabled={isSavingPreferences}>
                 <SelectTrigger className="h-7 text-xs mt-0.5"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="en-IN">English (India)</SelectItem>
@@ -681,7 +865,7 @@ const Settings = () => {
             </div>
             <div>
               <Label htmlFor="timezone" className="text-xs">Timezone</Label>
-              <Select value={preferences.timezone} onValueChange={(value) => setPreferences(prev => ({ ...prev, timezone: value }))} disabled={isSavingPreferences}>
+              <Select value={String(preferences.timezone || "Asia/Kolkata")} onValueChange={(value) => setPreferences(prev => ({ ...prev, timezone: value }))} disabled={isSavingPreferences}>
                 <SelectTrigger className="h-7 text-xs mt-0.5"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="Asia/Kolkata">Asia/Kolkata (IST)</SelectItem>
@@ -691,7 +875,7 @@ const Settings = () => {
             </div>
             <div>
               <Label htmlFor="dateFormat" className="text-xs">Date Format</Label>
-              <Select value={preferences.dateFormat} onValueChange={(value) => setPreferences(prev => ({ ...prev, dateFormat: value }))} disabled={isSavingPreferences}>
+              <Select value={String(preferences.dateFormat || "DD/MM/YYYY")} onValueChange={(value) => setPreferences(prev => ({ ...prev, dateFormat: value }))} disabled={isSavingPreferences}>
                 <SelectTrigger className="h-7 text-xs mt-0.5"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
@@ -718,7 +902,7 @@ const Settings = () => {
                   <p className="text-[10px] text-muted-foreground">🔒 Set during onboarding, cannot be changed.</p>
                 </div>
               ) : (
-                <Select value={preferences.currency} onValueChange={(value) => setPreferences(prev => ({ ...prev, currency: value }))} disabled={isSavingPreferences}>
+                <Select value={String(preferences.currency || "INR")} onValueChange={(value) => setPreferences(prev => ({ ...prev, currency: value }))} disabled={isSavingPreferences}>
                   <SelectTrigger className="h-7 text-xs mt-0.5"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="INR">₹ Indian Rupee (INR)</SelectItem>
@@ -752,11 +936,11 @@ const Settings = () => {
                 <Label htmlFor="twoFactor" className="text-xs font-medium">Two-Factor Auth</Label>
                 <p className="text-[10px] text-muted-foreground">Extra layer of security</p>
               </div>
-              <Switch id="twoFactor" checked={security.twoFactorEnabled} onCheckedChange={(checked) => setSecurity(prev => ({ ...prev, twoFactorEnabled: checked }))} disabled={isSavingSecurity} />
+              <Switch id="twoFactor" checked={!!security.twoFactorEnabled} onCheckedChange={(checked) => setSecurity(prev => ({ ...prev, twoFactorEnabled: checked }))} disabled={isSavingSecurity} />
             </div>
             <div>
               <Label htmlFor="sessionTimeout" className="text-xs">Session Timeout</Label>
-              <Select value={security.sessionTimeout} onValueChange={(value) => setSecurity(prev => ({ ...prev, sessionTimeout: value }))} disabled={isSavingSecurity}>
+              <Select value={String(security.sessionTimeout || "30")} onValueChange={(value) => setSecurity(prev => ({ ...prev, sessionTimeout: value }))} disabled={isSavingSecurity}>
                 <SelectTrigger className="h-7 text-xs mt-0.5"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="15">15 minutes</SelectItem>
@@ -772,12 +956,66 @@ const Settings = () => {
                 <Label htmlFor="loginNotifications" className="text-xs font-medium">Login Notifications</Label>
                 <p className="text-[10px] text-muted-foreground">Notified on account logins</p>
               </div>
-              <Switch id="loginNotifications" checked={security.loginNotifications} onCheckedChange={(checked) => setSecurity(prev => ({ ...prev, loginNotifications: checked }))} disabled={isSavingSecurity} />
+              <Switch id="loginNotifications" checked={!!security.loginNotifications} onCheckedChange={(checked) => setSecurity(prev => ({ ...prev, loginNotifications: checked }))} disabled={isSavingSecurity} />
             </div>
             <Button onClick={handleSaveSecurity} disabled={isSavingSecurity} size="sm" className="h-7 text-xs w-full">
               {isSavingSecurity && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
               Save Security Settings
             </Button>
+            <Separator />
+
+            <div className="space-y-1">
+              <Label className="text-xs font-medium">Google Recovery Email</Label>
+              {/* Check both authProviders and recoveryGoogleId — either confirms a linked Google account */}
+              {(user?.authProviders?.includes('google') || !!user?.recoveryGoogleId) ? (
+                <div className="space-y-1">
+                  <p className="text-[10px] text-green-500 font-medium flex items-center gap-1">
+                    ✅ Google Linked
+                  </p>
+                  {user.recoveryEmail && (
+                    <p className="text-[10px] text-muted-foreground flex items-center gap-1.5">
+                      Recovery Email: <span className="font-semibold">{user.recoveryEmail}</span>
+                    </p>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs w-full flex items-center justify-center gap-1.5"
+                    onClick={handleLinkGoogle}
+                    disabled={true}
+                  >
+                    <GoogleIcon /> Linked
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs w-full text-muted-foreground"
+                    onClick={handleUnlinkGoogle}
+                    disabled={isUnlinking}
+                  >
+                    {isUnlinking && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                    Unlink Recovery Email
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <p className="text-[10px] text-muted-foreground flex items-center gap-1">
+                    ❌ Not Linked
+                  </p>
+                  <p className="text-[10px] text-muted-foreground">Link a Google account for faster login and recovery</p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs w-full flex items-center justify-center gap-1.5"
+                    onClick={handleLinkGoogle}
+                    disabled={isLinking}
+                  >
+                    {isLinking ? '🔄 Linking...' : <><GoogleIcon /> Link Google Account</>}
+                  </Button>
+                </div>
+              )}
+            </div>
+
             <Separator />
             <div className="space-y-1.5">
               <Button variant="outline" className="w-full h-7 text-xs" onClick={() => setShowPasswordDialog(true)}>Change Password</Button>
@@ -938,8 +1176,83 @@ const Settings = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {/* Relink Confirmation Dialog */}
+      <Dialog open={showRelinkDialog} onOpenChange={setShowRelinkDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Replace Recovery Email?</DialogTitle>
+            <DialogDescription>
+              A recovery email is already linked to this account. Would you like to replace it with the Google account you just verified?
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setShowRelinkDialog(false)}
+              disabled={isRelinking}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleRelinkGoogle} disabled={isRelinking}>
+              {isRelinking && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Replace Recovery Email
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+
+      {/* Import Data Dialog */}
+      <Dialog open={showImportDialog} onOpenChange={setShowImportDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Upload className="h-5 w-5 text-primary" />
+              Import Data Repository
+            </DialogTitle>
+            <DialogDescription>
+              Select a valid Juriq JSON backup file to restore your account data. 
+              Currently, this feature is under development and will only validate the integrity of your file without mutating your live database.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="bg-muted/30 border border-border p-4 rounded-md space-y-2">
+            <h4 className="text-sm font-semibold">Note before importing:</h4>
+            <ul className="list-disc list-inside text-xs text-muted-foreground space-y-1">
+              <li>You must use a <code>.json</code> backup file generated by Juriq.</li>
+              <li>Data restoration might overwrite duplicate cases and documents.</li>
+              <li>Large backup files might take a few moments to validate.</li>
+            </ul>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowImportDialog(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleProcessImport}>
+              Choose JSON Backup
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Linking Error Dialog */}
+      <Dialog open={!!linkingError} onOpenChange={(open) => !open && setLinkingError(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="text-destructive flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5" />
+              {linkingError?.title}
+            </DialogTitle>
+            <DialogDescription>
+              {linkingError?.message}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={() => setLinkingError(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
 
-export default Settings;
+export default Settings;

@@ -15,18 +15,20 @@ dotenv.config();
 import logger from '../utils/logger.js';
 import { startEmailWorker } from './emailWorker.js';
 import { startCleanupWorker } from './cleanupWorker.js';
+import { startAdminWorker } from './adminWorker.js';
 
 if (!process.env.REDIS_URL) {
     logger.error('REDIS_URL is required to run workers. Exiting.');
     process.exit(1);
 }
 
-logger.info('Starting LawGPT background workers...');
+logger.info('Starting Juriq background workers...');
 
 const emailWorker = startEmailWorker();
 const cleanupWorker = startCleanupWorker();
+const adminWorker = startAdminWorker();
 
-const workers = [emailWorker, cleanupWorker].filter(Boolean);
+const workers = [emailWorker, cleanupWorker, adminWorker].filter(Boolean);
 logger.info({ count: workers.length }, 'Workers started');
 
 // Graceful shutdown

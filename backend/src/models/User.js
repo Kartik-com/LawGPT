@@ -5,7 +5,21 @@ const userSchema = new mongoose.Schema({
   // Basic info
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true },
-  passwordHash: { type: String, required: true },
+  recoveryEmail: {
+    type: String,
+    unique: true,
+    sparse: true,
+    lowercase: true,
+    trim: true,
+    validate: {
+      validator: function (value) {
+        if (!value) { return true; } // sparse index implies optional
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+      },
+      message: "Invalid email format"
+    }
+  },
+  passwordHash: { type: String, default: null },
   role: { type: String, enum: ['lawyer', 'assistant', 'admin'], default: 'lawyer' },
 
   // Account status (soft-delete support)
@@ -104,11 +118,77 @@ const userSchema = new mongoose.Schema({
     sessionTimeout: { type: String, default: '30' },
     loginNotifications: { type: Boolean, default: true },
   },
+
+  // --- Admin/SaaS Extensions ---
+  plan: {
+    type: { type: String, enum: ['free', 'pro', 'enterprise'], default: 'free' },
+    limits: {
+      cases: { type: Number, default: 10 },
+      documents: { type: Number, default: 50 },
+      storageMB: { type: Number, default: 100 },
+      teamMembers: { type: Number, default: 1 },
+      aiDailyCap: { type: Number, default: 20 }
+    },
+    features: [String],
+    billingCycle: { type: String, enum: ['monthly', 'yearly', 'lifetime'], default: 'monthly' },
+    nextBillingDate: Date
+  },
+
+  securityFlags: {
+    isSuspicious: { type: Boolean, default: false },
+    abuseScore: { type: Number, default: 0 },
+    lastAbuseSignalAt: Date,
+    temporarySuspensionUntil: Date,
+    failedLoginAttempts: { type: Number, default: 0 },
+    lastFailedLoginAt: Date,
+    riskLevel: { type: String, enum: ['low', 'medium', 'high', 'critical'], default: 'low' }
+  },
+
+  accountStatus: {
+    isVerified: { type: Boolean, default: false },
+    isOnboarded: { type: Boolean, default: false },
+    isSuspended: { type: Boolean, default: false },
+    suspensionReason: String,
+    lastLoginAt: Date,
+    lastActiveAt: Date,
+    lastKnownGeo: {
+      region: String,
+      city: String,
+      lat: Number,
+      lon: Number
+    }
+  },
+
+  region: { type: String, default: 'IN' },
+  currency: { type: String, default: 'INR' },
+  dataResidency: { type: String, default: 'IN-MUM-1' },
+
+  // OAuth providers (additive — null for local users)
+  googleId: { type: String, default: null, sparse: true, unique: true },
+  recoveryGoogleId: { type: String, default: null, sparse: true, unique: true },
+  authProvider: { type: String, enum: ['local', 'google', 'hybrid'], default: 'local' },
+  authProviders: { type: [String], default: ['email'] },
 }, { timestamps: true });
 
 // Indexes (email already has unique index from field definition)
 userSchema.index({ resetPasswordToken: 1 });
 userSchema.index({ verificationToken: 1 });
+
+// Hardening: Prevent recovery email from being the same as primary email
+userSchema.pre('save', function (next) {
+  // Normalize casing
+  if (this.email) {
+    this.email = this.email.toLowerCase().trim();
+  }
+  if (this.recoveryEmail) {
+    this.recoveryEmail = this.recoveryEmail.toLowerCase().trim();
+  }
+
+  if (this.recoveryEmail && this.email && this.recoveryEmail === this.email) {
+    return next(new Error("Recovery email cannot be primary email"));
+  }
+  return next();
+});
 
 userSchema.methods.verifyPassword = async function (password) {
   // Check if password hash exists
@@ -136,7 +216,7 @@ userSchema.methods.verifyPassword = async function (password) {
   }
 };
 
-userSchema.statics.hashPassword = async function (password) {
+userSchema.statics.hashPassword = function (password) {
   return bcrypt.hash(password, 10);
 };
 

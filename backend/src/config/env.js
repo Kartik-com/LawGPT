@@ -43,6 +43,12 @@ const envSchema = z.object({
 
     // Deployment
     SHUTDOWN_TIMEOUT: z.coerce.number().default(2000),
+    FRONTEND_URL: z.string().url().optional().or(z.literal('')),
+
+    // Google OAuth (optional — feature disabled if absent)
+    GOOGLE_CLIENT_ID: z.string().optional(),
+    GOOGLE_CLIENT_SECRET: z.string().optional(),
+    GOOGLE_CALLBACK_URL: z.string().url().optional().or(z.literal('')),
 });
 
 // ── Production-specific extra rules ──────────────────────────────────────────
@@ -51,7 +57,7 @@ function applyProductionRules(data) {
 
     if (data.NODE_ENV === 'production') {
         if (!data.REDIS_URL && !data.ALLOW_INSECURE_REDIS_FALLBACK) {
-            errors.push('REDIS_URL is required in production. Set REDIS_URL=rediss://... or set ALLOW_INSECURE_REDIS_FALLBACK=true for small-scale deployments.');
+            console.warn('[startup] REDIS_URL not set — falling back to in-memory store. Set REDIS_URL in production for rate limiting and session persistence.');
         }
         if (!data.SENTRY_DSN) {
             // Warn but don't fail — Sentry is highly recommended but optional

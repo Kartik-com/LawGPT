@@ -8,31 +8,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Separator } from '@/components/ui/separator';
 import {
   Plus,
   Trash2,
-  Calendar,
-  Clock,
-  Building,
-  Gavel,
   FileText,
   Users,
-  CheckCircle,
-  AlertTriangle,
-  Edit
+  Edit,
+  MessageSquare
 } from 'lucide-react';
-import { Case, Hearing } from '@/contexts/LegalDataContext';
-import { useLegalData } from '@/contexts/LegalDataContext';
+import { useLegalData, type Case, type Hearing } from '@/contexts/LegalDataContext';
+
 import { useToast } from '@/hooks/use-toast';
+import { CaseNotesPanel } from '@/components/CaseNotesPanel';
 
 interface HearingRecordPopupProps {
   case_: Case | null;
   hearing: Hearing | null;
   isOpen: boolean;
   onClose: () => void;
-  onHearingSaved?: () => void; // Add callback for when hearing is saved
-  onHearingDeleted?: (hearingId: string) => void; // Add callback for when hearing is deleted
+  onHearingSaved?: () => void;
+  onHearingDeleted?: (hearingId: string) => void;
+  /** Custom pipeline nodes for this case — added as extra hearing-type options */
+  customPipelineNodes?: Array<{ nodeId: string; name: string }>;
 }
 
 interface Order {
@@ -47,11 +44,13 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
   isOpen,
   onClose,
   onHearingSaved,
-  onHearingDeleted
+  onHearingDeleted,
+  customPipelineNodes = [],
 }) => {
   const { addHearing, updateHearing, deleteHearing } = useLegalData();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [showNotesPanel, setShowNotesPanel] = useState(false);
   const { toast } = useToast();
 
   const [formData, setFormData] = useState({
@@ -80,7 +79,6 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
   const [newDocument, setNewDocument] = useState('');
   const [newWitness, setNewWitness] = useState('');
   const [newOrder, setNewOrder] = useState({ orderType: '', orderDetails: '' });
-  const todayIsoString = new Date().toISOString().split('T')[0];
 
   useEffect(() => {
     if (hearing) {
@@ -219,13 +217,11 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
       };
 
       if (hearing) {
-        console.log('[HearingRecordPopup] Updating hearing with ID:', hearing.id);
-        console.log('[HearingRecordPopup] Full hearing object:', hearing);
-        // Cast to any to avoid TypeScript error - API expects ISO strings
-        await updateHearing(hearing.id, hearingData as any);
+        // Updated hearing
+        await updateHearing(hearing.id, hearingData as unknown as Partial<Hearing>);
       } else {
-        // Cast to any to avoid TypeScript error - API expects ISO strings
-        await addHearing(hearingData as any);
+        // Added hearing
+        await addHearing(hearingData as unknown as Omit<Hearing, "id" | "createdAt" | "updatedAt">);
       }
 
 
@@ -328,28 +324,7 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
     }));
   };
 
-  const getHearingTypeLabel = (type: Hearing['hearingType']) => {
-    switch (type) {
-      case 'first_hearing': return 'First Hearing';
-      case 'interim_hearing': return 'Interim Hearing';
-      case 'final_hearing': return 'Final Hearing';
-      case 'evidence_hearing': return 'Evidence Hearing';
-      case 'argument_hearing': return 'Argument Hearing';
-      case 'judgment_hearing': return 'Judgment Hearing';
-      case 'other': return 'Other';
-      default: return type;
-    }
-  };
-
-  const getStatusLabel = (status: Hearing['status']) => {
-    switch (status) {
-      case 'scheduled': return 'Scheduled';
-      case 'completed': return 'Completed';
-      case 'adjourned': return 'Adjourned';
-      case 'cancelled': return 'Cancelled';
-      default: return status;
-    }
-  };
+  // Helper labels removed as they were unused
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -439,6 +414,16 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
                       <SelectItem value="argument_hearing">Argument Hearing</SelectItem>
                       <SelectItem value="judgment_hearing">Judgment Hearing</SelectItem>
                       <SelectItem value="other">Other</SelectItem>
+                      {customPipelineNodes.length > 0 && (
+                        <>
+                          <div className="px-2 py-1.5 text-xs text-muted-foreground border-t mt-1 pt-2">Custom Stages</div>
+                          {customPipelineNodes.map(node => (
+                            <SelectItem key={node.nodeId} value={node.nodeId}>
+                              {node.name}
+                            </SelectItem>
+                          ))}
+                        </>
+                      )}
                     </SelectContent>
                   </Select>
                 </div>
@@ -706,8 +691,20 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
 
           {/* Notes */}
           <Card>
-            <CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
               <CardTitle className="text-lg">Additional Notes</CardTitle>
+              {case_ && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowNotesPanel(true)}
+                  className="h-8 text-xs border-transparent hover:border-accent hover:border-2 hover:bg-transparent hover:text-foreground transition-all"
+                >
+                  <MessageSquare className="mr-2 h-3.5 w-3.5" />
+                  Open Threaded Notes
+                </Button>
+              )}
             </CardHeader>
             <CardContent>
               <Textarea
@@ -745,6 +742,17 @@ export const HearingRecordPopup: React.FC<HearingRecordPopupProps> = ({
           </DialogFooter>
         </form>
       </DialogContent>
+
+      {/* Case Notes Panel */}
+      {case_ && (
+        <CaseNotesPanel
+          isOpen={showNotesPanel}
+          onClose={() => setShowNotesPanel(false)}
+          caseId={case_.id}
+          hearings={hearing ? [hearing] : []}
+          defaultHearingId={hearing?.id}
+        />
+      )}
     </Dialog>
   );
 };

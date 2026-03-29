@@ -31,6 +31,7 @@ interface FormData {
 
     // Step 4: Contact Information
     phoneNumber: string;
+    recoveryEmail: string;
     address: string;
     city: string;
     state: string;
@@ -75,6 +76,7 @@ const Onboarding = () => {
         practiceAreas: [],
         courtLevels: [],
         phoneNumber: '',
+        recoveryEmail: '',
         address: '',
         city: '',
         state: '',
@@ -84,6 +86,7 @@ const Onboarding = () => {
 
     const [errors, setErrors] = useState<FormErrors>({});
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const updateField = (field: keyof FormData, value: any) => {
         setFormData(prev => ({ ...prev, [field]: value }));
         if (errors[field]) {
@@ -129,6 +132,28 @@ const Onboarding = () => {
     const handleNext = () => {
         if (currentStep === 1 && !validateStep1()) return;
         if (currentStep === 2 && !validateStep2()) return;
+        if (currentStep === 4) {
+            // Optional recovery email validation
+            if (formData.recoveryEmail && user?.email) {
+                if (formData.recoveryEmail.trim().toLowerCase() === user.email.trim().toLowerCase()) {
+                    toast({
+                        title: 'Invalid Recovery Email',
+                        description: 'Recovery email cannot be the same as your primary email address.',
+                        variant: 'destructive'
+                    });
+                    return;
+                }
+                const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+                if (!emailRegex.test(formData.recoveryEmail)) {
+                    toast({
+                        title: 'Invalid Email Format',
+                        description: 'Please enter a valid email address structure.',
+                        variant: 'destructive'
+                    });
+                    return;
+                }
+            }
+        }
         setCurrentStep(prev => prev + 1);
     };
 
@@ -166,10 +191,10 @@ const Onboarding = () => {
             await refreshUser();
             toast({
                 title: '✓ Onboarding Complete',
-                description: 'Welcome to LawGPT! Your profile has been set up successfully.'
+                description: 'Welcome to Juriq! Your profile has been set up successfully.'
             });
             navigate('/dashboard');
-        } catch (error: any) {
+        } catch (error: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
             toast({
                 title: 'Setup Failed',
                 description: error.message || 'Failed to complete onboarding',
@@ -189,7 +214,7 @@ const Onboarding = () => {
                 description: 'You have been logged out. You can complete onboarding later.'
             });
             navigate('/login');
-        } catch (error) {
+        } catch (_error) { // eslint-disable-line @typescript-eslint/no-unused-vars
             toast({
                 title: 'Error',
                 description: 'Failed to abort onboarding',
@@ -215,7 +240,7 @@ const Onboarding = () => {
                 <CardHeader className="space-y-4">
                     <div className="flex items-center justify-between">
                         <div>
-                            <CardTitle className="text-3xl font-bold">Welcome to LawGPT</CardTitle>
+                            <CardTitle className="text-3xl font-bold">Welcome to Juriq</CardTitle>
                             <CardDescription className="text-base mt-2">Complete your secure profile setup to get started</CardDescription>
                         </div>
                         <Button
@@ -473,6 +498,17 @@ const Onboarding = () => {
                                 </div>
 
                                 <div>
+                                    <Label htmlFor="recoveryEmail">Recovery Email (Optional)</Label>
+                                    <Input
+                                        id="recoveryEmail"
+                                        type="email"
+                                        value={formData.recoveryEmail}
+                                        onChange={(e) => updateField('recoveryEmail', e.target.value)}
+                                        placeholder="backup@email.com"
+                                    />
+                                </div>
+
+                                <div>
                                     <Label htmlFor="address">Address</Label>
                                     <Input
                                         id="address"
@@ -602,13 +638,19 @@ const Onboarding = () => {
                                     </div>
                                 )}
 
-                                {(formData.phoneNumber || formData.address || formData.city) && (
+                                {(formData.phoneNumber || formData.recoveryEmail || formData.address || formData.city) && (
                                     <div>
                                         <h3 className="font-semibold mb-2">Contact Information</h3>
                                         {formData.phoneNumber && (
                                             <div>
                                                 <p className="text-sm text-muted-foreground">Phone</p>
                                                 <p className="font-medium">{formData.phoneNumber}</p>
+                                            </div>
+                                        )}
+                                        {formData.recoveryEmail && (
+                                            <div className="mt-2">
+                                                <p className="text-sm text-muted-foreground">Recovery Email</p>
+                                                <p className="font-medium">{formData.recoveryEmail}</p>
                                             </div>
                                         )}
                                         {formData.address && (

@@ -12,9 +12,8 @@ import {
   Settings,
   Scale,
   Newspaper,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeftRight
+  ChevronsLeftRight,
+  MessageSquare
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { useLegalData } from '@/contexts/LegalDataContext';
@@ -40,6 +39,7 @@ const navigation = [
   { name: 'Legal Research', href: '/dashboard/legal-research', icon: BookOpen },
   { name: 'Billing', href: '/dashboard/billing', icon: Receipt },
   { name: 'Documents', href: '/dashboard/documents', icon: FolderOpen },
+  { name: 'Notes', href: '/dashboard/notes', icon: MessageSquare },
   { name: 'Settings', href: '/dashboard/settings', icon: Settings },
 ];
 
@@ -96,7 +96,7 @@ export const Sidebar = () => {
           </div>
           {state !== "collapsed" && (
             <div className="min-w-0 text-left">
-              <h1 className="text-lg font-bold text-sidebar-foreground truncate leading-tight">LegalPro</h1>
+              <h1 className="text-lg font-bold text-sidebar-foreground truncate leading-tight">Juriq</h1>
               <p className="text-[10px] text-sidebar-foreground/60 truncate">Indian Law Management</p>
             </div>
           )}
